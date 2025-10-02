@@ -1,0 +1,51 @@
+version: '3.8'
+
+networks:
+  guac-net:
+    driver: bridge
+
+services:
+  guacdb:
+    container_name: guacamoledb
+    image: mariadb:10.9.5
+    restart: unless-stopped
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: 'changeme'
+      MYSQL_DATABASE: 'guacamole_db'
+      MYSQL_USER: 'guacamole_user'
+      MYSQL_PASSWORD: 'changeme'
+    volumes:
+      - ./init/initdb.sql:/docker-entrypoint-initdb.d/initdb.sql
+      - db-data:/var/lib/mysql
+    networks:
+      - guac-net
+
+  guacd:
+    container_name: guacd
+    image: guacamole/guacd:1.5.5
+    restart: unless-stopped
+    networks:
+      - guac-net
+
+  guacamole:
+    container_name: guacamole
+    image: guacamole/guacamole:1.5.5
+    restart: unless-stopped
+    ports:
+      - 8080:8080
+    environment:
+      GUACD_HOSTNAME: guacd
+      MYSQL_HOSTNAME: guacdb
+      MYSQL_DATABASE: guacamole_db
+      MYSQL_USER: guacamole_user
+      MYSQL_PASSWORD: 'changeme'
+    depends_on:
+      - guacdb
+      - guacd
+    networks:
+      - guac-net
+
+volumes:
+  db-data:

@@ -1,0 +1,1 @@
+qemu-system-x86_64 -m 8G -smp 4 -hda base.qcow2 -vnc 0.0.0.0:1 -net nic -net user
