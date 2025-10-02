@@ -1,2 +1,1 @@
-vms/base.qcow2
-vms/*.qcow2
+__pycache__

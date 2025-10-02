@@ -120,7 +120,7 @@ async def create_guacamole_connection(vm_id: str, vnc_port: int):
         if create_response.status_code == 200:
             connection_id = create_response.json().get("identifier")
             encoded_id = encode_guac_client_id(int(connection_id))
-            return f"{GUACAMOLE_URL}/guacamole/#/client/{encoded_id}"
+            return f"{GUACAMOLE_URL}/guacamole/#/client/{encoded_id}?token={token}"
 
         return None
     except Exception as e:
