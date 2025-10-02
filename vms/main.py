@@ -105,7 +105,7 @@ async def create_guacamole_connection(vm_id: str, vnc_port: int):
             },
             "attributes": {
                 "max-connections": "2",
-                "max-connections-per-user": "1"
+                "max-connections-per-user": "10"
             },
         }
 
