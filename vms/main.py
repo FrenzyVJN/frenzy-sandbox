@@ -6,6 +6,8 @@ import os
 import signal
 import requests
 import base64
+import subprocess
+import time
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -42,6 +44,110 @@ def get_next_available_port():
     port = next_vnc_port
     next_vnc_port += 1
     return port
+
+def find_qemu_process_by_disk_image(disk_image_name: str):
+    """
+    Find QEMU process PID by searching for the disk image filename in the command line.
+    Returns the PID if found, None otherwise.
+    """
+    try:
+        # Use ps to get all processes with their full command lines
+        result = subprocess.run(
+            ["ps", "-eo", "pid,command"],
+            capture_output=True,
+            text=True,
+            check=True
+        )
+        
+        lines = result.stdout.strip().split('\n')[1:]  # Skip header
+        
+        for line in lines:
+            if 'qemu-system' in line and disk_image_name in line:
+                # Extract PID from the beginning of the line
+                pid_str = line.strip().split()[0]
+                try:
+                    return int(pid_str)
+                except ValueError:
+                    continue
+        
+        return None
+    
+    except subprocess.CalledProcessError as e:
+        print(f"Error running ps command: {e}")
+        return None
+    except Exception as e:
+        print(f"Unexpected error finding QEMU process: {e}")
+        return None
+
+def kill_qemu_process(vm_id: str, disk_image_name: str) -> bool:
+    """
+    Kill QEMU process by finding it using the disk image name.
+    Returns True if process was found and killed, False otherwise.
+    """
+    try:
+        pid = find_qemu_process_by_disk_image(disk_image_name)
+        
+        if pid is None:
+            print(f"No QEMU process found for VM {vm_id} with disk image {disk_image_name}")
+            return False
+        
+        print(f"Found QEMU process for VM {vm_id}: PID {pid}")
+        
+        # Try to terminate gracefully first
+        os.kill(pid, signal.SIGTERM)
+        
+        # Give it a moment to terminate
+        time.sleep(2)
+        
+        # Check if it's still running
+        try:
+            os.kill(pid, 0)  # This doesn't kill, just checks if process exists
+            print(f"Process {pid} still running, forcing termination")
+            os.kill(pid, signal.SIGKILL)
+            time.sleep(1)
+        except ProcessLookupError:
+            # Process is already dead, which is what we want
+            pass
+        
+        print(f"Successfully terminated QEMU process {pid} for VM {vm_id}")
+        return True
+    
+    except ProcessLookupError:
+        print(f"Process already terminated for VM {vm_id}")
+        return True
+    except PermissionError:
+        print(f"Permission denied killing process for VM {vm_id}")
+        return False
+    except Exception as e:
+        print(f"Error killing QEMU process for VM {vm_id}: {e}")
+        return False
+
+def kill_qemu_process(vm_id, disk_image_name):
+    """Kill QEMU process by finding it via disk image name."""
+    try:
+        pid = find_qemu_process_by_disk_image(disk_image_name)
+        if pid:
+            print(f"Found QEMU process PID {pid} for VM {vm_id}")
+            os.kill(pid, signal.SIGTERM)
+            
+            # Wait a bit and check if process is still running
+            time.sleep(1)
+            try:
+                os.kill(pid, 0)  # Check if process still exists
+                print(f"Process {pid} still running, sending SIGKILL")
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                print(f"Process {pid} terminated successfully")
+            return True
+        else:
+            print(f"Could not find QEMU process for VM {vm_id}")
+            return False
+    except ProcessLookupError:
+        print(f"Process already terminated for VM {vm_id}")
+        return True
+    except Exception as e:
+        print(f"Error killing QEMU process for VM {vm_id}: {e}")
+        return False
 
 async def create_guacamole_connection(vm_id: str, vnc_port: int):
     """Creates a VNC connection in Guacamole and returns the access URL."""
@@ -193,6 +299,12 @@ async def create_vm():
         stderr=asyncio.subprocess.PIPE
     )
 
+    # Wait a moment for the daemonized process to start
+    await asyncio.sleep(2)
+    
+    # Find the actual QEMU daemon PID
+    actual_pid = find_qemu_process_by_disk_image(str(new_image_path))
+
     # Create Guacamole connection
     guacamole_url = await create_guacamole_connection(vm_id, vnc_port)
 
@@ -201,7 +313,7 @@ async def create_vm():
         "id": vm_id,
         "vnc_port": vnc_port,
         "disk_image": str(new_image_path),
-        "process_pid": process.pid,
+        "process_pid": actual_pid,  # Store the actual daemon PID
         "status": "running",
         "guacamole_url": guacamole_url
     }
@@ -245,18 +357,18 @@ async def delete_vm(vm_id: str):
     vm = vms[vm_id]
     
     try:
-        # Kill the QEMU process
-        if vm["process_pid"]:
-            try:
-                os.kill(vm["process_pid"], signal.SIGTERM)
-            except ProcessLookupError:
-                # Process already dead
-                pass
+        # Kill the QEMU process using our improved method
+        disk_image_name = Path(vm["disk_image"]).name
+        process_killed = kill_qemu_process(vm_id, disk_image_name)
+        
+        if not process_killed:
+            print(f"Warning: Could not kill QEMU process for VM {vm_id}")
         
         # Remove the disk image
         disk_path = Path(vm["disk_image"])
         if disk_path.exists():
             disk_path.unlink()
+            print(f"Deleted disk image: {disk_path}")
         
         # Delete Guacamole connection
         await delete_guacamole_connection(vm_id)
@@ -280,19 +392,98 @@ async def stop_vm(vm_id: str):
     vm = vms[vm_id]
     
     try:
-        if vm["process_pid"]:
-            try:
-                os.kill(vm["process_pid"], signal.SIGTERM)
-                vm["status"] = "stopped"
-                vm["process_pid"] = None
-            except ProcessLookupError:
-                vm["status"] = "stopped"
-                vm["process_pid"] = None
+        # Kill the QEMU process using our improved method
+        disk_image_name = Path(vm["disk_image"]).name
+        process_killed = kill_qemu_process(vm_id, disk_image_name)
+        
+        if process_killed:
+            vm["status"] = "stopped"
+            vm["process_pid"] = None
+            print(f"Successfully stopped VM {vm_id}")
+        else:
+            print(f"Warning: Could not stop QEMU process for VM {vm_id}")
+            vm["status"] = "unknown"
         
         return {"message": f"VM {vm_id} stopped successfully", "status": vm["status"]}
     
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error stopping VM: {str(e)}")
+
+@app.post("/api/vms/{vm_id}/start")
+async def start_vm(vm_id: str):
+    """
+    Starts a stopped VM by creating a new QEMU process.
+    """
+    if vm_id not in vms:
+        raise HTTPException(status_code=404, detail="VM not found.")
+    
+    vm = vms[vm_id]
+    
+    if vm["status"] == "running":
+        return {"message": f"VM {vm_id} is already running", "status": vm["status"]}
+    
+    try:
+        # Check if disk image still exists
+        disk_path = Path(vm["disk_image"])
+        if not disk_path.exists():
+            raise HTTPException(status_code=404, detail="VM disk image not found. VM may have been corrupted.")
+        
+        # Start the QEMU process
+        vnc_port = vm["vnc_port"]
+        vnc_display = vnc_port - 5900
+        
+        qemu_command = [
+            "qemu-system-x86_64",
+            "-m", "2G",
+            "-smp", "2",
+            "-hda", str(disk_path),
+            "-vnc", f"0.0.0.0:{vnc_display}",
+            "-net", "nic",
+            "-net", "user",
+            "-daemonize"
+        ]
+        
+        print(f"Starting VM {vm_id} with command: {' '.join(qemu_command)}")
+        
+        process = subprocess.run(qemu_command, capture_output=True, text=True, check=True)
+        
+        # Wait a moment for the daemonized process to start
+        await asyncio.sleep(2)
+        
+        # Find the actual QEMU process PID
+        disk_image_name = Path(vm["disk_image"]).name
+        actual_pid = find_qemu_process_by_disk_image(disk_image_name)
+        
+        if actual_pid:
+            vm["process_pid"] = actual_pid
+            vm["status"] = "running"
+            print(f"VM {vm_id} started successfully with PID {actual_pid}")
+        else:
+            vm["status"] = "unknown"
+            print(f"VM {vm_id} may have started but PID could not be determined")
+        
+        # Create new Guacamole connection
+        await create_guacamole_connection(vm_id, vnc_port)
+        guacamole_url = f"http://localhost:8080/guacamole/#/client/{vm_id}"
+        vm["guacamole_url"] = guacamole_url
+        
+        return {
+            "message": f"VM {vm_id} started successfully",
+            "status": vm["status"],
+            "process_pid": vm["process_pid"],
+            "guacamole_url": guacamole_url
+        }
+    
+    except subprocess.CalledProcessError as e:
+        error_msg = f"Failed to start QEMU process: {e.stderr if e.stderr else str(e)}"
+        print(f"Error starting VM {vm_id}: {error_msg}")
+        vm["status"] = "stopped"
+        raise HTTPException(status_code=500, detail=error_msg)
+    except Exception as e:
+        error_msg = f"Error starting VM: {str(e)}"
+        print(f"Error starting VM {vm_id}: {error_msg}")
+        vm["status"] = "stopped"
+        raise HTTPException(status_code=500, detail=error_msg)
 
 if __name__ == "__main__":
     # To run this app:
