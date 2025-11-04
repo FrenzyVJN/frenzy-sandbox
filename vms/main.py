@@ -96,7 +96,7 @@ async def create_guacamole_connection(vm_id: str, vnc_port: int):
             "name": f"VM-{vm_id[:8]}",
             "protocol": "vnc",
             "parameters": {
-                "hostname": "192.168.29.162",  # adjust for your setup
+                "hostname": "host.docker.internal",  # adjust for your setup
                 "port": str(vnc_port),
                 "password": "",
                 "color-depth": "24",
