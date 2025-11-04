@@ -9,8 +9,10 @@ import time
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 import uvicorn
 from url_fix import encode_guac_client_id
+from network_lab import network_lab_manager, NetworkLab
 app = FastAPI()
 
 # --- In-memory state ---
@@ -211,7 +213,7 @@ async def create_vm():
         "status": "creating",
         "guacamole_url": guacamole_url,
         "access_info": {
-            "vnc_direct": f"vnc://localhost:{vnc_port}",
+            "vnc_direct": f"vnc://host.docker.internal:{vnc_port}",
             "guacamole_web": guacamole_url or f"{GUACAMOLE_URL}/guacamole",
             "note": "VM may take 30-60 seconds to fully boot"
         },
@@ -301,6 +303,144 @@ async def start_vm(vm_id: str):
     except Exception as e:
         vm["status"] = "stopped"
         raise HTTPException(status_code=500, detail=f"Error starting VM: {str(e)}")
+
+# ===== NETWORK LAB ENDPOINTS =====
+
+@app.post("/api/labs/task2")
+async def create_task2_lab():
+    """Create Task 2 network lab with Cisco router and 2 Linux PCs"""
+    try:
+        lab = await network_lab_manager.create_task2_lab()
+        return {
+            "id": lab.id,
+            "name": lab.name,
+            "description": lab.description,
+            "status": lab.status,
+            "devices": [
+                {
+                    "id": device.id,
+                    "name": device.name,
+                    "type": device.device_type,
+                    "vnc_port": device.vnc_port,
+                    "status": device.status,
+                    "guacamole_url": device.guacamole_url,
+                    "interfaces": [
+                        {
+                            "name": iface.name,
+                            "ip": iface.ip_address,
+                            "subnet": iface.subnet_mask,
+                            "network": iface.network
+                        } for iface in device.interfaces
+                    ]
+                } for device in lab.devices
+            ],
+            "networks": lab.networks,
+            "access_info": {
+                "note": "Use VNC ports to access devices. Configure as per the provided script.",
+                "config_endpoint": f"/api/labs/{lab.id}/config"
+            }
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to create lab: {str(e)}")
+
+@app.get("/api/labs")
+async def list_labs():
+    """List all network labs"""
+    labs = network_lab_manager.list_labs()
+    return [
+        {
+            "id": lab.id,
+            "name": lab.name,
+            "description": lab.description,
+            "status": lab.status,
+            "device_count": len(lab.devices),
+            "networks": lab.networks,
+            "created_at": lab.created_at
+        } for lab in labs
+    ]
+
+@app.get("/api/labs/{lab_id}")
+async def get_lab_details(lab_id: str):
+    """Get detailed information about a specific lab"""
+    lab = network_lab_manager.get_lab(lab_id)
+    return {
+        "id": lab.id,
+        "name": lab.name,
+        "description": lab.description,
+        "status": lab.status,
+        "devices": [
+            {
+                "id": device.id,
+                "name": device.name,
+                "type": device.device_type,
+                "vnc_port": device.vnc_port,
+                "status": device.status,
+                "process_pid": device.process_pid,
+                "guacamole_url": device.guacamole_url,
+                "interfaces": [
+                    {
+                        "name": iface.name,
+                        "ip": iface.ip_address,
+                        "subnet": iface.subnet_mask,
+                        "network": iface.network
+                    } for iface in device.interfaces
+                ]
+            } for device in lab.devices
+        ],
+        "networks": lab.networks,
+        "created_at": lab.created_at
+    }
+
+@app.post("/api/labs/{lab_id}/start")
+async def start_lab(lab_id: str):
+    """Start all devices in a network lab"""
+    try:
+        lab = await network_lab_manager.start_lab(lab_id)
+        return {
+            "message": f"Lab {lab.name} started successfully",
+            "status": lab.status,
+            "devices": [
+                {
+                    "id": device.id,
+                    "name": device.name,
+                    "status": device.status,
+                    "vnc_port": device.vnc_port,
+                    "vnc_url": f"vnc://host.docker.internal:{device.vnc_port}"
+                } for device in lab.devices
+            ]
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to start lab: {str(e)}")
+
+@app.post("/api/labs/{lab_id}/stop")
+async def stop_lab(lab_id: str):
+    """Stop all devices in a network lab"""
+    try:
+        lab = await network_lab_manager.stop_lab(lab_id)
+        return {
+            "message": f"Lab {lab.name} stopped successfully",
+            "status": lab.status
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to stop lab: {str(e)}")
+
+@app.delete("/api/labs/{lab_id}")
+async def delete_lab(lab_id: str):
+    """Delete a network lab and clean up resources"""
+    try:
+        result = await network_lab_manager.delete_lab(lab_id)
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to delete lab: {str(e)}")
+
+@app.get("/api/labs/{lab_id}/config", response_class=PlainTextResponse)
+async def get_lab_config(lab_id: str):
+    """Get configuration script for the lab"""
+    try:
+        config_script = network_lab_manager.get_lab_config_script(lab_id)
+        return config_script
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to get lab config: {str(e)}")
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)

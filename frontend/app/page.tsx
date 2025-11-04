@@ -20,6 +20,7 @@ import { GenericNode } from './components/GenericNode';
 import { NodePalette } from './components/NodePalette';
 import { PropertiesPanel } from './components/PropertiesPanel';
 import { Toolbar } from './components/Toolbar';
+import { NetworkLabComponent } from './components/NetworkLab';
 import { 
   nodeTypes, 
   nodeTemplates, 
@@ -35,7 +36,8 @@ import {
   Trash2, 
   ZoomIn, 
   ZoomOut,
-  RotateCcw 
+  RotateCcw,
+  Network
 } from 'lucide-react';
 
 const nodeTypeComponents = {
@@ -54,6 +56,7 @@ export default function LabEnvironment() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>('');
   const [selectedNode, setSelectedNode] = useState<CustomNode | null>(null);
+  const [showNetworkLab, setShowNetworkLab] = useState(false);
 
   useEffect(() => {
     checkConnection();
@@ -372,6 +375,15 @@ export default function LabEnvironment() {
                   </div>
                 </>
               )}
+              
+              <div className="h-4 w-px bg-gray-600"></div>
+              <button
+                onClick={() => setShowNetworkLab(true)}
+                className="flex items-center gap-2 px-3 py-1.5 bg-gradient-to-r from-blue-500/20 to-purple-500/20 border border-blue-500/30 rounded-lg text-blue-400 hover:text-blue-300 hover:border-blue-400/50 transition-all text-sm"
+              >
+                <Network className="w-4 h-4" />
+                Network Labs
+              </button>
             </div>
           </div>
         </Panel>
@@ -406,6 +418,11 @@ export default function LabEnvironment() {
           </Panel>
         )}
       </ReactFlow>
+      
+      {/* Network Lab Modal */}
+      {showNetworkLab && (
+        <NetworkLabComponent onClose={() => setShowNetworkLab(false)} />
+      )}
     </div>
   );
 }
